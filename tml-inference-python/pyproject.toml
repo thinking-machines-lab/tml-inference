@@ -1,0 +1,50 @@
+[project]
+name = "tml-inference"
+version = "0.0.1"
+description = "The official Python SDK for the Thinking Machines inference API"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+{ name = "Thinking Machines Lab" },
+]
+keywords = ["inference", "machine learning"]
+dependencies = ["numpy"]
+
+requires-python = ">= 3.11"
+classifiers = [
+  "Typing :: Typed",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Rust",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "License :: OSI Approved :: Apache Software License"
+]
+
+[build-system]
+requires = ["maturin>=1.15,<2.0"]
+build-backend = "maturin"
+
+[tool.maturin]
+manifest-path = "native/Cargo.toml"
+# `abi3` targets CPython's stable ABI, so one `cp311-abi3` wheel per platform
+# covers every supported GIL-enabled interpreter (free-threaded builds have no
+# stable ABI and install from the sdist).
+features = ["abi3", "python-extension"]
+python-source = "src"
+module-name = "tml_inference._native"
+strip = true
+exclude = [
+  "src/**/__pycache__/**",
+  "src/**/*.pyc",
+]
+
+[tool.maturin.sbom]
+# Maturin's generated Rust SBOM records absolute build paths for local crates.
+rust = false
+auditwheel = false

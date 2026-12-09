@@ -1,0 +1,17 @@
+__pycache__
+.mypy_cache
+.pytest_cache
+.ruff_cache
+
+dist
+
+.venv
+.idea
+
+.env
+.envrc
+
+# Native extension build outputs (maturin / cargo); native/Cargo.lock is tracked.
+/native/target/
+/src/tml_inference/_native*.so
+/src/tml_inference/_native*.pyd
