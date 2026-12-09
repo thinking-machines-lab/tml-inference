@@ -1,6 +1,6 @@
 [project]
 name = "tml-inference"
-version = "0.0.1"
+version = "0.0.2"
 description = "The official Python SDK for the Thinking Machines inference API"
 readme = "README.md"
 license = "Apache-2.0"
