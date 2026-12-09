@@ -1,0 +1,70 @@
+[package]
+name = "tml-inference-native"
+# Placeholder: maturin tags the wheel from pyproject.toml's [project].version.
+version = "0.0.0"
+edition = "2021"
+description = "Native extension module of the Thinking Machines inference Python SDK"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+# Python imports this as `tml_inference._native` (see `#[pymodule]` in src/lib.rs). The
+# library itself needs a name no other crate built alongside it uses.
+name = "tml_inference_native"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Both are off by default so `cargo test` links a version-specific libpython;
+# the wheel build enables both (see ../pyproject.toml).
+# `abi3` targets CPython's stable ABI, so one `cp311-abi3` build runs on every
+# supported interpreter.
+abi3 = ["pyo3/abi3-py311"]
+python-extension = ["pyo3/extension-module"]
+
+# This crate builds on its own, so dependency versions are explicit here.
+[dependencies]
+bytes = "1"
+# Jitters the delays of retries and refreshes.
+fastrand = "2.0"
+# Parses the HTTP date form of `Retry-After`.
+httpdate = "1.0"
+# For `FutureExt::catch_unwind`, which turns a panicking future into an error, and for
+# `Stream`.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# Reads claims only (`dangerous::insecure_decode`), so no crypto backend is enabled.
+jsonwebtoken = { version = "10.3", default-features = false }
+prost = "0.14"
+# `bytes` lets a request share a Python `bytes` with the interpreter instead of copying it.
+pyo3 = { version = "0.29", features = ["bytes"] }
+# Trusts both the bundled Mozilla roots and the OS store: minimal containers have no
+# system certificates, and corporate TLS interception is only in the system store.
+# reqwest's own rustls provider (ring) builds on every platform the wheel ships for
+# without an extra toolchain.
+# `stream` is for request and response bodies that are sent and read chunk by chunk.
+reqwest = { version = "0.12", default-features = false, features = [
+    "http2",
+    "rustls-tls-webpki-roots",
+    "rustls-tls-native-roots",
+    "stream",
+] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# `macros` is for `select!`, `process` for running a credential command.
+tokio = { version = "1.47", default-features = false, features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
+# For `CancellationToken` and the length-prefixed frame codec.
+tokio-util = { version = "0.7.20", default-features = false, features = ["codec", "io"] }
+# Mints the idempotency key of a token exchange.
+uuid = { version = "1.0", features = ["v4"] }
+
+[dev-dependencies]
+# The in-process server the HTTP tests run against.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+# Encodes the JWTs the tests mint.
+base64 = { version = "0.22", default-features = false, features = ["std"] }
+# The tests' runtime and the listener of their server. `test-util` pauses the clock,
+# so the tests decide how much time passes.
+tokio = { version = "1.47", features = ["macros", "net", "test-util"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+# For the fork test of the runtime.
+libc = "0.2"

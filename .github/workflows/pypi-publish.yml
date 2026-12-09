@@ -1,0 +1,185 @@
+name: Publish to PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_publish:
+        description: "Force Publish: publish even if the SDK version has not changed"
+        type: boolean
+        default: false
+      source_sha:
+        description: "Public SDK commit SHA to publish (full or abbreviated, must be on main); defaults to the dispatched commit"
+        type: string
+        required: false
+        default: ""
+  # TODO: publish when a push to main changes the version in tml-inference-python/pyproject.toml.
+
+permissions:
+  contents: read
+
+env:
+  # Keep MATURIN_VERSION in step with [build-system] in tml-inference-python/pyproject.toml.
+  MATURIN_VERSION: "1.15.0"
+  RUST_TOOLCHAIN: "1.99.1"
+
+jobs:
+  publish-decision:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.decision.outputs.publish }}
+      source_sha: ${{ steps.decision.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Decide whether to publish
+        id: decision
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_PUBLISH: ${{ inputs.force_publish || false }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          PYPROJECT = "tml-inference-python/pyproject.toml"
+
+          requested_sha = os.environ["SOURCE_SHA"]
+          if not re.fullmatch(r"[0-9a-fA-F]{7,64}", requested_sha):
+              raise ValueError("source_sha must be a full or abbreviated commit SHA (7-64 hex characters)")
+          source_sha = subprocess.check_output(
+              ["git", "rev-parse", "--verify", f"{requested_sha}^{{commit}}"], text=True
+          ).strip()
+          subprocess.run(["git", "merge-base", "--is-ancestor", source_sha, "origin/main"], check=True)
+          subprocess.run(["git", "checkout", "--detach", source_sha], check=True)
+          current_version = tomllib.loads(Path(PYPROJECT).read_text())["project"]["version"]
+          print(f"Publishing source: {source_sha}")
+
+          manual = os.environ["EVENT_NAME"] == "workflow_dispatch"
+          if manual and os.environ["FORCE_PUBLISH"] == "true":
+              publish = True
+              print(f"Forced publish requested for package version {current_version}")
+          else:
+              before_sha = f"{source_sha}^" if manual else os.environ["BEFORE_SHA"]
+              previous_pyproject = subprocess.run(
+                  ["git", "show", f"{before_sha}:{PYPROJECT}"],
+                  check=True,
+                  stdout=subprocess.PIPE,
+              ).stdout
+              previous_version = tomllib.loads(previous_pyproject.decode())["project"]["version"]
+              publish = previous_version != current_version
+              print(f"Package version: {previous_version} -> {current_version}")
+
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              print(f"publish={str(publish).lower()}", file=output)
+              print(f"source_sha={source_sha}", file=output)
+          PY
+
+  # The Python SDK lives in tml-inference-python/ and ships a Rust extension module (see
+  # native/ there), so each platform gets its own cp311-abi3 wheel, which runs on every
+  # supported GIL-enabled interpreter. The wheels cover glibc Linux, macOS and Windows;
+  # everything else (musl Linux, free-threaded CPython, which has no stable ABI) installs
+  # from the sdist and needs a Rust toolchain. Builds use the standalone native/Cargo.lock
+  # (--locked) and pinned maturin and Rust versions.
+  # The interpreter is the abi3 floor: setup-python does not reach into the manylinux
+  # containers, where the action puts /opt/python's interpreters on PATH instead.
+  build-wheels:
+    needs: publish-decision
+    if: needs.publish-decision.outputs.publish == 'true'
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64, manylinux: auto, interpreter: python3.11 }
+          - { os: ubuntu-latest, target: aarch64, manylinux: auto, interpreter: python3.11 }
+          - { os: macos-latest, target: x86_64, interpreter: python3.11 }
+          - { os: macos-latest, target: aarch64, interpreter: python3.11 }
+          - { os: windows-latest, target: x64, interpreter: python }
+    runs-on: ${{ matrix.os }}
+    steps:
+      # tml-inference-python/LICENSE is a symlink to the repository's LICENSE. Git on Windows
+      # writes a symlink as a text file holding the target path unless this is set.
+      - name: Check out symlinks as symlinks
+        if: runner.os == 'Windows'
+        run: git config --global core.symlinks true
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.publish-decision.outputs.source_sha }}
+      - uses: actions/setup-python@v6
+        if: ${{ !matrix.manylinux }}
+        with:
+          python-version: "3.11"
+      - name: Build wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        env:
+          # The manylinux2014 aarch64 cross compiler (GCC 4.8) does not define __ARM_ARCH,
+          # which ring's assembly requires. Only the Linux aarch64 target reads this.
+          CFLAGS_aarch64_unknown_linux_gnu: "-D__ARM_ARCH=8"
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          rust-toolchain: ${{ env.RUST_TOOLCHAIN }}
+          working-directory: tml-inference-python
+          args: --release --locked --out dist --interpreter ${{ matrix.interpreter }}
+      - name: Check the wheel ships the repository's license
+        shell: bash
+        run: |
+          for wheel in tml-inference-python/dist/*.whl; do
+            unzip -p "$wheel" '*.dist-info/licenses/LICENSE' | cmp - LICENSE
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-${{ matrix.os }}-${{ matrix.target }}-${{ matrix.manylinux || 'native' }}
+          path: tml-inference-python/dist
+
+  build-sdist:
+    needs: publish-decision
+    if: needs.publish-decision.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.publish-decision.outputs.source_sha }}
+      - name: Build sdist
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: sdist
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          working-directory: tml-inference-python
+          args: --out dist
+      - name: Check the sdist ships the repository's license
+        shell: bash
+        run: |
+          for sdist in tml-inference-python/dist/*.tar.gz; do
+            tar -xOzf "$sdist" --wildcards '*/LICENSE' | cmp - LICENSE
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: tml-inference-python/dist
+
+  publish:
+    needs: [build-wheels, build-sdist]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish package distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist
+          # A release whose upload stopped partway is finished by running this workflow
+          # again with Force Publish: existing files are skipped, missing ones are uploaded.
+          skip-existing: true
